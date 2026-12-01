@@ -1079,7 +1079,10 @@ defmodule NimblePoolTest do
             send(parent, {:terminate, reason})
             {:ok, state}
           end,
-          init_worker: fn next -> {:ok, next, next} end,
+          init_worker: fn next ->
+            send(parent, :init)
+            {:ok, next, next}
+          end,
           terminate_worker: fn reason, _, state ->
             send(parent, {:terminate, reason})
             {:ok, state}
@@ -1093,6 +1096,8 @@ defmodule NimblePoolTest do
       end
 
       assert_receive {:terminate, :error}
+      # The pool starts the new worker after it calls terminate_worker.
+      assert_receive :init
       NimblePool.stop(pool, :shutdown)
       assert_receive {:terminate, :shutdown}
       assert_drained agent
@@ -1115,7 +1120,10 @@ defmodule NimblePoolTest do
             send(parent, {:terminate, reason})
             {:ok, pool_state}
           end,
-          init_worker: fn next -> {:ok, next, next} end,
+          init_worker: fn next ->
+            send(parent, :init)
+            {:ok, next, next}
+          end,
           terminate_worker: fn reason, _, pool_state ->
             send(parent, {:terminate, reason})
             {:ok, pool_state}
@@ -1130,6 +1138,8 @@ defmodule NimblePoolTest do
       end
 
       assert_receive {:terminate, :error}
+      # The pool starts the new worker after it calls terminate_worker.
+      assert_receive :init
       NimblePool.stop(pool, :shutdown)
       assert_receive {:terminate, :shutdown}
       assert_drained agent
@@ -1154,6 +1164,7 @@ defmodule NimblePoolTest do
               {:ok, state}
             end,
             init_worker: fn _next ->
+              send(parent, :initializing)
               assert_receive(:release)
               raise "oops"
             end,
@@ -1187,6 +1198,9 @@ defmodule NimblePoolTest do
                :result
 
       assert_receive {:terminate, :checkin}
+      # The pool reinitializes the worker after it calls terminate_worker,
+      # so wait until it does before sending it more messages.
+      assert_receive :initializing
       send(pool, :not_blocked)
       send(pool, :release)
       assert_receive {:info, :not_blocked}
