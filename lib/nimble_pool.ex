@@ -613,25 +613,28 @@ defmodule NimblePool do
       exit!(:noproc, :checkout, [pool])
     end
 
-    ref = Process.monitor(pid)
-    send_call(pid, ref, {:checkout, command, deadline(timeout)})
+    # Tag the checkout as `:gen` does, so the pool replies to an alias.
+    # The alias is gone once we demonitor, and any later reply with it.
+    ref = :erlang.monitor(:process, pid, alias: :demonitor)
+    send_call(pid, [:alias | ref], {:checkout, command, deadline(timeout)})
 
     receive do
-      {^ref, {:skipped, exception}} ->
+      {[:alias | ^ref], {:skipped, exception}} ->
+        Process.demonitor(ref, [:flush])
         raise exception
 
-      {^ref, client_state} ->
+      {[:alias | ^ref], client_state} ->
         Process.demonitor(ref, [:flush])
 
         try do
           function.({pid, ref}, client_state)
         catch
           kind, reason ->
-            send(pid, {__MODULE__, :cancel, ref, kind})
+            send(pid, {__MODULE__, :cancel, [:alias | ref], kind})
             :erlang.raise(kind, reason, __STACKTRACE__)
         else
           {result, client_state} ->
-            send(pid, {__MODULE__, :checkin, ref, client_state})
+            send(pid, {__MODULE__, :checkin, [:alias | ref], client_state})
             result
         end
 
@@ -642,8 +645,16 @@ defmodule NimblePool do
         exit!(reason, :checkout, [pool])
     after
       timeout ->
-        send(pid, {__MODULE__, :cancel, ref, :timeout})
+        send(pid, {__MODULE__, :cancel, [:alias | ref], :timeout})
         Process.demonitor(ref, [:flush])
+
+        # The reply may have arrived right before we demonitored
+        receive do
+          {[:alias | ^ref], _} -> :ok
+        after
+          0 -> :ok
+        end
+
         exit!(:timeout, :checkout, [pool])
     end
   end
@@ -660,7 +671,7 @@ defmodule NimblePool do
   """
   @spec update(from, command :: term) :: :ok
   def update({pid, ref} = _from, command) do
-    send(pid, {__MODULE__, :update, ref, command})
+    send(pid, {__MODULE__, :update, [:alias | ref], command})
     :ok
   end
 
@@ -726,11 +737,15 @@ defmodule NimblePool do
   defp get_node({_, node}), do: node
   defp get_node(pid) when is_pid(pid), do: node(pid)
 
-  defp send_call(pid, ref, message) do
+  defp send_call(pid, tag, message) do
     # Auto-connect is asynchronous. But we still use :noconnect to make sure
     # we send on the monitored connection, and not trigger a new auto-connect.
-    Process.send(pid, {:"$gen_call", {self(), ref}, message}, [:noconnect])
+    Process.send(pid, {:"$gen_call", {self(), tag}, message}, [:noconnect])
   end
+
+  # The alias is internal to the call, workers get the reference alone
+  defp untag({pid, [:alias | ref]}), do: {pid, ref}
+  defp untag(from), do: from
 
   defp exit!(reason, fun, args) do
     exit({reason, {__MODULE__, fun, args}})
@@ -846,7 +861,7 @@ defmodule NimblePool do
       %{^ref => {pid, mon_ref, :state, worker_server_state}} ->
         checkin =
           if function_exported?(worker, :handle_checkin, 4) do
-            args = [worker_client_state, {pid, ref}, worker_server_state, pool_state]
+            args = [worker_client_state, untag({pid, ref}), worker_server_state, pool_state]
             apply_worker_callback(pool_state, worker, :handle_checkin, args)
           else
             {:ok, worker_server_state, pool_state}
@@ -1150,11 +1165,11 @@ defmodule NimblePool do
 
       case :queue.out(resources) do
         {{:value, {worker_server_state, _}}, resources} ->
-          args = [command, from, worker_server_state, pool_state]
+          args = [command, untag(from), worker_server_state, pool_state]
 
           case apply_worker_callback(pool_state, worker, :handle_checkout, args) do
             {:ok, worker_client_state, worker_server_state, pool_state} ->
-              GenServer.reply({pid, ref}, worker_client_state)
+              GenServer.reply(from, worker_client_state)
 
               requests = Map.put(requests, ref, {pid, mon_ref, :state, worker_server_state})
               %{state | resources: resources, requests: requests, state: pool_state}
@@ -1164,7 +1179,7 @@ defmodule NimblePool do
               maybe_checkout(command, mon_ref, deadline, from, %{state | resources: resources})
 
             {:skip, exception, pool_state} ->
-              GenServer.reply({pid, ref}, {:skipped, exception})
+              GenServer.reply(from, {:skipped, exception})
               remove_request(%{state | state: pool_state}, ref, mon_ref)
 
             other ->

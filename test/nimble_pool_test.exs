@@ -450,6 +450,38 @@ defmodule NimblePoolTest do
              end) == :result
     end
 
+    test "does not deliver a late reply after a client timeout" do
+      parent = self()
+
+      pool =
+        stateless_pool!(
+          init_worker: fn next -> {:ok, next} end,
+          handle_checkout: fn :checkout, {_pid, ref}, next, pool_state when is_reference(ref) ->
+            send(parent, :checking_out)
+
+            receive do
+              :client_timed_out -> {:ok, :client_state_out, next, pool_state}
+            end
+          end,
+          terminate_worker: fn reason, [], pool_state ->
+            send(parent, {:terminate, reason})
+            {:ok, pool_state}
+          end
+        )
+
+      assert catch_exit(
+               NimblePool.checkout!(pool, :checkout, fn _, _ -> raise "never invoked" end, 100)
+             ) ==
+               {:timeout, {NimblePool, :checkout, [pool]}}
+
+      # The pool only replies now, and then handles our cancellation
+      assert_receive :checking_out
+      send(pool, :client_timed_out)
+      assert_receive {:terminate, :timeout}
+
+      refute_received _
+    end
+
     test "queues checkouts" do
       parent = self()
 
@@ -1435,6 +1467,7 @@ defmodule NimblePoolTest do
         end
       )
 
+      assert Process.info(self(), :monitors) == {:monitors, []}
       refute_receive :init_worker
 
       assert NimblePool.checkout!(pool, :checkout, fn _ref, state -> {:result, state} end) ==
