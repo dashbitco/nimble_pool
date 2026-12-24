@@ -1,14 +1,14 @@
 defmodule NimblePool.MixProject do
   use Mix.Project
 
-  @version "1.2.0"
+  @version "1.3.0-dev"
   @url "https://github.com/dashbitco/nimble_pool"
 
   def project do
     [
       app: :nimble_pool,
       version: @version,
-      elixir: "~> 1.7",
+      elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
       name: "NimblePool",
       description: "A tiny resource-pool implementation",

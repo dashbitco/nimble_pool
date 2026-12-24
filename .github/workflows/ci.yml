@@ -8,7 +8,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-24.04
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       MIX_ENV: test
@@ -17,15 +17,15 @@ jobs:
       matrix:
         include:
           - pair:
-              elixir: 1.7.4
-              otp: 20.3.8.26
+              elixir: "1.15"
+              otp: "25"
           - pair:
-              elixir: 1.15.7
-              otp: 25.3
+              elixir: "1.19"
+              otp: "28"
             lint: lint
     steps:
       - name: Checkout this repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Install Erlang and Elixir
         uses: erlef/setup-beam@v1
@@ -33,7 +33,7 @@ jobs:
           otp-version: ${{matrix.pair.otp}}
           elixir-version: ${{matrix.pair.elixir}}
 
-      - uses: actions/cache@v3
+      - uses: actions/cache@v4
         with:
           path: |
             deps
